@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Dependabot updates this tag and digest. scripts/capture-state.sh reads it too.
+# Renovate updates this tag and digest. scripts/capture-state.sh reads it too.
 FROM gitlab/gitlab-ce:19.4.1-ce.0@sha256:9b33b45b9f42d176bada85ee5ecb81ddab7e506c435f44cd582206e284b2809c AS base
 
 FROM base AS slim

@@ -51,7 +51,7 @@ configured state. `capture-seed.sh` runs `seeds/release-drafter.sh` against the
 `scripts/api-exercise.sh`, which also guided which files could be removed.
 
 The Build workflow builds `linux/amd64` and `linux/arm64` natively, runs the
-smoke tests, and publishes from `main`. Dependabot updates the base image.
+smoke tests, and publishes from `main`. Renovate updates the base image.
 
 ## Mirrors
 

@@ -6,6 +6,7 @@ on:
       - main
     paths-ignore: &unrelated
       - mirrors/**
+      - .github/renovate.json
       - .github/workflows/mirror.yml
       - README.md
   pull_request:
