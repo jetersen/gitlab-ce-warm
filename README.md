@@ -5,7 +5,7 @@ GitLab CE images built for one job: starting a disposable GitLab for
 conformance tests as fast as possible. They are not meant for anything else.
 
 ```sh
-docker run --detach --publish 8181:8181 ghcr.io/jetersen/gitlab-ce-warm:19.4.1-ce.0-release-drafter
+docker run --detach --publish 8181:8181 ghcr.io/jetersen/gitlab-ce-warm:19.7.0-ce.0-release-drafter
 curl --header 'Private-Token: glpat-gitlab-ce-warm-root-token' http://localhost:8181/api/v4/user
 ```
 
@@ -15,16 +15,17 @@ Pin the image by digest. The `root` user's access token above is public.
 
 - Omnibus reconfigure, database setup, and the test project's seed run at build
   time. The container starts the runit services directly.
-- Rails loads classes on demand, reuses a prebuilt Bootsnap cache, reads a
-  prebuilt schema cache, and skips partition sync and metrics setup at boot.
+- Rails loads classes on demand, preloads Bootsnap before Puma's config runs,
+  reuses a prebuilt Bootsnap cache, reads a prebuilt schema cache, lazy-loads
+  unused gems, and skips partition sync and metrics setup at boot.
 - Puma and Sidekiq never run garbage collection. Puma uses about 2 GB.
-- `patches/` caches Mustermann's translator lookup and URI-encoded characters,
-  which compiles the API routes on the first request about a third faster. This
-  is proposed upstream in gitlab-org/gitlab!260179.
+- `patches/lazy_api_mount.rb` loads and compiles only the Grape API modules
+  matching each request's URL prefix (indexed at state-capture time) instead of
+  loading all ~240 API classes at boot and compiling all ~1,600 routes on the
+  first API request.
 - Sidekiq does not start; the seeded merge request is already merged.
-- Puma serves port 8181 without Workhorse. Seeding uses Workhorse, but the
-  tests only call JSON API endpoints, so Git over HTTP, uploads, archive
-  downloads, and file or commit creation through the API do not work.
+- Workhorse stays in front of Puma on port 8181 so Generic Package Registry
+  uploads and downloads work for release asset tests.
 - The Bootsnap cache only holds what the seed and its read requests load.
 - Files the API does not open are removed, including the frontend, docs,
   migrations, image upload tooling, SSH, and debug symbols. The web UI, image

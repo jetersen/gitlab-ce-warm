@@ -4,4 +4,5 @@
 !build/seeds/*.json
 !scripts/start.sh
 !scripts/disable-gc.rb
+!scripts/patch-rails.rb
 !patches/*.rb

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Renovate updates this tag and digest. scripts/capture-state.sh reads it too.
-FROM gitlab/gitlab-ce:19.4.1-ce.0@sha256:9b33b45b9f42d176bada85ee5ecb81ddab7e506c435f44cd582206e284b2809c AS base
+FROM gitlab/gitlab-ce:19.7.0-ce.0@sha256:ee679d1bf127f7494bf39b8028193b4fab2dc71705856c19fc6f78ef94fc3716 AS base
 
 FROM base AS slim
 # Configured Omnibus state captured from the same base image by
@@ -9,7 +9,7 @@ FROM base AS slim
 ADD build/state.tar /
 COPY scripts/start.sh /usr/local/bin/gitlab-warm-start
 COPY scripts/disable-gc.rb /opt/gitlab/embedded/lib/gitlab-ce-warm/disable-gc.rb
-COPY --chmod=644 patches/mustermann_translator_cache.rb /opt/gitlab/embedded/service/gitlab-rails/config/initializers/zz_mustermann_translator_cache.rb
+COPY --chmod=644 patches/lazy_api_mount.rb /opt/gitlab/embedded/lib/gitlab-ce-warm/lazy_api_mount.rb
 # Boot settings for a short-lived test instance, read by Puma and Sidekiq:
 # - partition sync already ran while the state was captured
 # - the prebuilt Bootsnap cache is complete, so never write to it
@@ -24,31 +24,32 @@ RUN set -eu; \
     GITLAB_MEMORY_WATCHDOG_ENABLED SKIP_DATABASE_CONFIG_VALIDATION
 # Drop what an API-only test instance never loads: compiled frontend assets,
 # translations, bundled documentation, and binaries for disabled services.
-RUN set -eux; \
+RUN --mount=type=bind,source=scripts/patch-rails.rb,target=/run/patch-rails.rb set -eux; \
   for service in puma sidekiq; do \
     sed -i 's|^rubyopt="-W:no-experimental"$|rubyopt="-W:no-experimental --disable=did_you_mean,error_highlight,syntax_suggest -r/opt/gitlab/embedded/lib/gitlab-ce-warm/disable-gc.rb"|' "/opt/gitlab/sv/$service/run"; \
     grep -q disable-gc.rb "/opt/gitlab/sv/$service/run"; \
   done; \
-  # Start Puma with one Bundler setup instead of bundle exec plus Bundler setup.
-  sed -i 's|/opt/gitlab/embedded/bin/bundle exec puma |/opt/gitlab/embedded/bin/ruby -rbundler/setup /opt/gitlab/embedded/bin/puma |' /opt/gitlab/sv/puma/run; \
-  grep -q -- '-rbundler/setup /opt/gitlab/embedded/bin/puma' /opt/gitlab/sv/puma/run; \
+  # Preload config/boot (Bundler + Bootsnap) before Puma loads puma.rb and
+  # lifecycle_events.rb so they hit the Bootsnap cache instead of compiling cold.
+  sed -i 's|/opt/gitlab/embedded/bin/bundle exec puma |/opt/gitlab/embedded/bin/ruby -r/opt/gitlab/embedded/service/gitlab-rails/config/boot /opt/gitlab/embedded/bin/puma |' /opt/gitlab/sv/puma/run; \
+  grep -q -- '-r/opt/gitlab/embedded/service/gitlab-rails/config/boot /opt/gitlab/embedded/bin/puma' /opt/gitlab/sv/puma/run; \
   rails=/opt/gitlab/embedded/service/gitlab-rails; \
-  # The boot-time warmup request renders the HTML root page, which the API
-  # tests never use.
-  sed -i '/^warmup do |app|$/,/^end$/d' "$rails/config.ru"; \
-  if grep -q warmup "$rails/config.ru"; then exit 1; fi; \
-  # Google Cloud API clients are only used by Google Cloud integrations.
-  sed -i -E "s/^(gem 'google-apis-[a-z0-9_]+', [^#]*), feature_category:/\\1, require: false, feature_category:/" "$rails/Gemfile"; \
-  rm "$rails/config/initializers/google_api_client.rb" "$rails/config/initializers/httpclient_patch.rb"; \
+  /opt/gitlab/embedded/bin/ruby /run/patch-rails.rb "$rails"; \
+  rm "$rails/config/initializers/google_api_client.rb" \
+    "$rails/config/initializers/httpclient_patch.rb" \
+    "$rails/config/initializers/webauthn.rb" \
+    "$rails/config/initializers/js_routes.rb" \
+    "$rails/config/initializers/js_routes_patch.rb" \
+    "$rails/config/initializers/rest-client-hostname_override.rb" \
+    "$rails"/config/initializers/wikicloth_*.rb; \
   # Load internal event definitions and the emoji index on first use instead of
   # at boot. The definitions must stay: unknown events make requests fail.
   rm "$rails/config/initializers/internal_events.rb" "$rails/config/initializers/tanuki_emoji.rb"; \
-  test "$(grep -c "^gem 'google-apis-.*require: false" "$rails/Gemfile")" -ge 10; \
   find "$rails/public/assets" -type f ! -name '*.json' -delete; \
   rm -rf "$rails/doc" "$rails/doc-locale" "$rails"/locale/*/; \
   cd /opt/gitlab/embedded/bin; \
   rm -f alertmanager consul cosign gitaly-backup gitaly-blackbox gitaly-debug \
-    gitlab-elasticsearch-indexer gitlab-kas gitlab-pages gitlab-zip-cat \
+    gitlab-elasticsearch-indexer gitlab-iam gitlab-kas gitlab-pages gitlab-zip-cat \
     gitlab-zip-metadata node_exporter pgbouncer_exporter postgres_exporter \
     praefect prometheus redis-benchmark redis_exporter registry spamcheck \
     valkey-benchmark valkey-cli valkey-server; \
@@ -63,7 +64,11 @@ RUN set -eux; \
     -regex '.*/[0-9]+\.[0-9]+' ! -name "$ruby_version" \
     -execdir test -d "$ruby_version" \; -exec rm -rf {} +; \
   gems=/opt/gitlab/embedded/lib/ruby/gems/3.3.0/gems; \
-  rm -rf "$gems"/devfile-*/out "$gems"/elasticsearch-rails-*/lib/rails/templates; \
+  rm -rf "$gems"/devfile-*/out "$gems"/elasticsearch-rails-*/lib/rails/templates \
+    "$gems"/parser-* "$gems"/chef-zero-* "$gems"/inspec-core-* \
+    "$gems"/rubygems-update-* "$gems"/rspec-* "$gems"/rbs-3.4.* \
+    "$gems"/activesupport-7.* "$gems"/aws-sdk-s3-1.232.* "$gems"/aws-sdk-core-3.257.* \
+    "$gems"/aws-partitions-1.1287.* "$gems"/aws-sdk-kms-1.132.*; \
   rm -rf "$rails/changelogs" "$rails/CHANGELOG.md" "$rails"/public/-/graphql/introspection_result*.json; \
   # Frontend files. Rails only reads the asset manifests when rendering HTML.
   find "$rails/public/assets" -mindepth 1 -type f ! -path "$rails/public/assets/webpack/manifest.json" \
@@ -81,6 +86,7 @@ RUN set -eux; \
   rm -f /opt/gitlab/embedded/bin/gitaly-git-* /opt/gitlab/embedded/sbin/nginx; \
   # Image uploads are out of scope: no EXIF stripping (exiftool needs Perl) or resizing.
   rm -rf /opt/gitlab/embedded/bin/exiftool /opt/gitlab/embedded/lib/exiftool-perl \
+    /opt/gitlab/embedded/bin/gitlab-exif-strip \
     /opt/gitlab/embedded/bin/gm /opt/gitlab/embedded/bin/gitlab-resize-image \
     /usr/bin/perl /usr/bin/perl5* /usr/lib/x86_64-linux-gnu/perl* /usr/lib/aarch64-linux-gnu/perl* \
     /usr/lib/*-linux-gnu/libperl.so* /usr/share/perl /usr/share/perl5; \
@@ -123,15 +129,14 @@ LABEL org.opencontainers.image.source=https://github.com/jetersen/gitlab-ce-warm
   org.opencontainers.image.description="Preconfigured GitLab CE for fast-starting API tests" \
   org.opencontainers.image.licenses=MIT
 EXPOSE 8181
-HEALTHCHECK --interval=2s --timeout=5s --start-period=10m \
+HEALTHCHECK --interval=1s --timeout=5s --start-period=10m \
   CMD curl --fail --silent 'http://127.0.0.1:8181/-/readiness?all=1' >/dev/null
 ENTRYPOINT ["/usr/local/bin/gitlab-warm-start"]
 
 # Preseeded variants add the state from scripts/capture-seed.sh, then drop
-# what the seeded tests no longer need. Seeding creates commits, which needs
-# Workhorse; the tests themselves only call JSON API endpoints, so Puma serves
-# port 8181 directly. The seed's generated identifiers are in
-# /etc/gitlab-ce-warm/seed.json.
+# Sidekiq since the seeded merge request is already merged. Workhorse stays on
+# port 8181 to accelerate Generic Package Registry uploads and downloads. The
+# seed's generated identifiers are in /etc/gitlab-ce-warm/seed.json.
 FROM slim AS release-drafter-seeded
 # Replace the Bootsnap cache and WAL instead of layering the seed's on top.
 RUN rm -rf /var/opt/gitlab/gitlab-rails/tmp/cache/bootsnap \
@@ -139,12 +144,7 @@ RUN rm -rf /var/opt/gitlab/gitlab-rails/tmp/cache/bootsnap \
 ADD build/seeds/release-drafter.tar /
 COPY build/seeds/release-drafter.json /etc/gitlab-ce-warm/seed.json
 # The seeded merge request is already merged, so nothing needs Sidekiq.
-RUN set -eu; \
-  rm /opt/gitlab/service/sidekiq /opt/gitlab/service/gitlab-workhorse \
-    /opt/gitlab/embedded/bin/gitlab-workhorse; \
-  puma=/var/opt/gitlab/gitlab-rails/etc/puma.rb; \
-  sed -i "s|^bind 'tcp://127.0.0.1:8080'\$|bind 'tcp://0.0.0.0:8181'|" "$puma"; \
-  grep -q "^bind 'tcp://0.0.0.0:8181'\$" "$puma"
+RUN rm /opt/gitlab/service/sidekiq
 
 # The same layer split as warm, so seeded files are not stored twice.
 FROM scratch AS release-drafter
@@ -165,6 +165,6 @@ LABEL org.opencontainers.image.source=https://github.com/jetersen/gitlab-ce-warm
   org.opencontainers.image.description="Preconfigured GitLab CE for fast-starting API tests" \
   org.opencontainers.image.licenses=MIT
 EXPOSE 8181
-HEALTHCHECK --interval=2s --timeout=5s --start-period=10m \
+HEALTHCHECK --interval=1s --timeout=5s --start-period=10m \
   CMD curl --fail --silent 'http://127.0.0.1:8181/-/readiness?all=1' >/dev/null
 ENTRYPOINT ["/usr/local/bin/gitlab-warm-start"]

@@ -100,6 +100,9 @@ docker exec "$name" /opt/gitlab/embedded/bin/redis-cli -s /var/opt/gitlab/redis/
 
 # Ship the database schema as a Marshal schema cache so Rails skips column
 # introspection queries. Both database configs point at the same database.
+# Also dump the API mount prefix map so patches/lazy_api_mount.rb can load and
+# compile only the API modules each request needs.
+docker cp scripts/dump-api-mount-map.rb "$name:/tmp/dump-api-mount-map.rb"
 docker exec "$name" bash -euo pipefail -c '
   rails=/opt/gitlab/embedded/service/gitlab-rails
   config=$rails/config/database.yml
@@ -107,11 +110,14 @@ docker exec "$name" bash -euo pipefail -c '
   # relative path silently falls back to an empty cache.
   sed -i "s|^  main:\$|  main:\n    schema_cache_path: $rails/db/schema_cache.dump|; s|^  ci:\$|  ci:\n    schema_cache_path: $rails/db/schema_cache.dump|" "$config"
   test "$(grep -c "schema_cache_path: $rails/db/schema_cache.dump" "$config")" -eq 2
-  chown git "$rails/db"
+  chown git "$rails/db" "$rails/config"
   cd "$rails"
   chpst -u git:git -e /opt/gitlab/etc/gitlab-rails/env /opt/gitlab/embedded/bin/bundle exec rake db:schema:cache:dump
-  chown root "$rails/db"
+  chpst -u git:git -e /opt/gitlab/etc/gitlab-rails/env /opt/gitlab/embedded/bin/ruby -r"$rails/config/boot" /tmp/dump-api-mount-map.rb
+  chown root "$rails/db" "$rails/config"
+  rm -f /tmp/dump-api-mount-map.rb
   test -s "$rails/db/schema_cache.dump"
+  test -s "$rails/config/api_mount_map.json"
 '
 
 docker exec "$name" bash -euo pipefail -c "

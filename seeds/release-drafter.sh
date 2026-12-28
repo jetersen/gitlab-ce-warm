@@ -60,7 +60,9 @@ api POST "/projects/$project/releases" '{"tag_name":"v1.0.0","name":"Version 1.0
 # Load the code behind the suite's read requests so the Bootsnap cache has it.
 path=release-drafter-tests%2Fnested-fixtures%2Fforge-conformance
 for read in "/projects/$path" "/projects/$path/repository/files/.github%2Frelease-drafter.yml?ref=main" \
-  "/projects/$project/releases" "/projects/$project/releases/v1.0.0" "/projects/$project/repository/tags" \
+  "/projects/$project/releases" "/projects/$project/releases/v1.0.0" \
+  "/projects/$project/releases/v1.0.0/assets/links" \
+  "/projects/$project/packages" "/projects/$project/repository/tags" \
   "/projects/$project/repository/compare?from=v1.0.0&to=main" "/projects/$project/repository/commits?ref_name=main" \
   "/projects/$project/repository/commits/$head_commit/merge_requests" \
   "/projects/$project/merge_requests?state=merged" "/projects/$project/labels"; do
