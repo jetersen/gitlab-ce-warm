@@ -50,7 +50,19 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build test image
+      - name: Build warm base image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: warm-base
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: gitlab-ce-warm:warm-base
+
+      - name: Capture warm Bootsnap cache
+        run: scripts/capture-warm-bootsnap.sh gitlab-ce-warm:warm-base
+
+      - name: Build warm test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -59,11 +71,16 @@ jobs:
           load: true
           tags: gitlab-ce-warm:test
 
-      - name: Smoke test
+      - name: Smoke test warm image (default)
+        run: scripts/smoke-test.sh gitlab-ce-warm:test
+
+      - name: Smoke test warm image (with Sidekiq)
+        env:
+          GITLAB_ENABLED_SERVICES: sidekiq
         run: scripts/smoke-test.sh gitlab-ce-warm:test
 
       - name: Capture Release Drafter seed
-        run: scripts/capture-seed.sh release-drafter gitlab-ce-warm:test
+        run: scripts/capture-seed.sh release-drafter gitlab-ce-warm:warm-base
 
       - name: Build preseeded test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -85,6 +102,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # zstd layers decompress several times faster than gzip during pulls.
+      - name: Push warm image by digest
+        if: github.event_name != 'pull_request'
+        id: push-warm
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: warm
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,compression-level=3,force-compression=true,oci-mediatypes=true
+
       - name: Push preseeded image by digest
         if: github.event_name != 'pull_request'
         id: push-release-drafter
@@ -95,12 +122,14 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,compression-level=3,force-compression=true,oci-mediatypes=true
 
-      - name: Export digest
+      - name: Export digests
         if: github.event_name != 'pull_request'
         env:
+          WARM_DIGEST: ${{ steps.push-warm.outputs.digest }}
           RELEASE_DRAFTER_DIGEST: ${{ steps.push-release-drafter.outputs.digest }}
         run: |
-          mkdir -p "$RUNNER_TEMP/digests/release-drafter"
+          mkdir -p "$RUNNER_TEMP/digests/warm" "$RUNNER_TEMP/digests/release-drafter"
+          touch "$RUNNER_TEMP/digests/warm/${WARM_DIGEST#sha256:}"
           touch "$RUNNER_TEMP/digests/release-drafter/${RELEASE_DRAFTER_DIGEST#sha256:}"
 
       - if: github.event_name != 'pull_request'
@@ -152,5 +181,7 @@ jobs:
             done
             docker buildx imagetools create "$@" "${sources[@]}"
           }
+          create warm --tag "$IMAGE:$version" --tag "$IMAGE:latest"
+          docker buildx imagetools inspect "$IMAGE:$version"
           create release-drafter --tag "$IMAGE:$version-release-drafter" --tag "$IMAGE:release-drafter"
           docker buildx imagetools inspect "$IMAGE:$version-release-drafter"

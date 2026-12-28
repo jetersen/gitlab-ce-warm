@@ -23,9 +23,10 @@ routes_path = "#{rails}/config/routes.rb"
 routes = File.read(routes_path)
 routes.sub!(/\n    scope\(\n      path: '\/o\/:organization_path'.*?@organization_scoped_routes = false\n    end\n/m, "\n") ||
   raise('organization_path scope not found')
+# Keep `help` drawn: Sidekiq's CreatePipelineWorker formats missing-CI errors via help_page_url.
 unused_draws = %w[
   development jira_connect profile user_settings autocomplete feature_library
-  activity_pub device_auth sidekiq help google_api import explore admin dashboard
+  activity_pub device_auth sidekiq google_api import explore admin dashboard
 ]
 removed_draws = 0
 unused_draws.each do |name|

@@ -117,9 +117,10 @@ RUN --mount=type=bind,source=scripts/patch-rails.rb,target=/run/patch-rails.rb s
   apt-get purge -qq --auto-remove binutils >/dev/null; \
   rm -rf /var/lib/apt/lists/* /var/lib/dpkg/info /var/cache/* /tmp/*
 
-# Rebuild without the base image's declared volumes and deleted files. Similar
-# sized layers let a pull extract one layer while it downloads the next.
-FROM scratch AS warm
+# Intermediate unseeded image without Bootsnap, used by
+# scripts/capture-warm-bootsnap.sh and scripts/capture-seed.sh to build
+# workload-specific Bootsnap caches cleanly.
+FROM scratch AS warm-base
 COPY --from=slim \
   --exclude=opt/gitlab/embedded/service \
   --exclude=opt/gitlab/embedded/bin \
@@ -129,8 +130,40 @@ COPY --from=slim \
 COPY --from=slim /opt/gitlab/embedded/service /opt/gitlab/embedded/service
 COPY --from=slim /opt/gitlab/embedded/bin /opt/gitlab/embedded/bin
 COPY --from=slim /opt/gitlab/embedded/lib/ruby/gems /opt/gitlab/embedded/lib/ruby/gems
-# The preseeded image rebuilds the Bootsnap cache from its own workload.
 COPY --from=slim --exclude=gitlab-rails/tmp/cache/bootsnap /var/opt/gitlab /var/opt/gitlab
+ENV PATH=/opt/gitlab/embedded/bin:/opt/gitlab/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  LANG=C.UTF-8 \
+  TERM=xterm
+LABEL org.opencontainers.image.source=https://github.com/jetersen/gitlab-ce-warm \
+  org.opencontainers.image.description="Preconfigured GitLab CE for fast-starting API tests" \
+  org.opencontainers.image.licenses=MIT
+EXPOSE 8181
+HEALTHCHECK --interval=1s --timeout=5s --start-period=10m \
+  CMD curl --fail --silent 'http://127.0.0.1:8181/-/readiness?all=1' >/dev/null
+ENTRYPOINT ["/usr/local/bin/gitlab-warm-start"]
+
+# Clean, unseeded image with a Bootsnap cache warmed by scripts/api-exercise.sh.
+# Sidekiq is disabled by default for fast API-only boots; callers that need
+# background workers (MR merges, MR pipeline creation, UpdateHeadPipelineWorker)
+# can opt in with GITLAB_ENABLED_SERVICES=sidekiq.
+FROM slim AS warm-ready
+RUN rm -rf /var/opt/gitlab/gitlab-rails/tmp/cache/bootsnap \
+  && rm -f /opt/gitlab/service/sidekiq
+ADD build/warm-bootsnap.tar /
+
+# Rebuild without the base image's declared volumes and deleted files. Similar
+# sized layers let a pull extract one layer while it downloads the next.
+FROM scratch AS warm
+COPY --from=warm-ready \
+  --exclude=opt/gitlab/embedded/service \
+  --exclude=opt/gitlab/embedded/bin \
+  --exclude=opt/gitlab/embedded/lib/ruby/gems \
+  --exclude=var/opt/gitlab \
+  / /
+COPY --from=warm-ready /opt/gitlab/embedded/service /opt/gitlab/embedded/service
+COPY --from=warm-ready /opt/gitlab/embedded/bin /opt/gitlab/embedded/bin
+COPY --from=warm-ready /opt/gitlab/embedded/lib/ruby/gems /opt/gitlab/embedded/lib/ruby/gems
+COPY --from=warm-ready /var/opt/gitlab /var/opt/gitlab
 ENV PATH=/opt/gitlab/embedded/bin:/opt/gitlab/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   LANG=C.UTF-8 \
   TERM=xterm

@@ -10,6 +10,7 @@ trap 'docker rm --force "$name" >/dev/null 2>&1 || true' EXIT
 
 start=$(date +%s)
 docker run --detach --name "$name" --publish 127.0.0.1::8181 \
+  --env GITLAB_ENABLED_SERVICES="${GITLAB_ENABLED_SERVICES:-}" \
   --env GITLAB_DISABLED_SERVICES="${GITLAB_DISABLED_SERVICES:-}" "$image" >/dev/null
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy ]; do
   if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ] || [ $(( $(date +%s) - start )) -gt 600 ]; then

@@ -1,5 +1,6 @@
 *
 !build/state.tar
+!build/warm-bootsnap.tar
 !build/seeds/*.tar
 !build/seeds/*.json
 !scripts/start.sh

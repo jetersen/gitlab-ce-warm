@@ -10,9 +10,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 api() {
-  local method=$1 path=$2 body=${3:-} response
+  local method=$1 path=$2 body=${3:-} sudo_user=${4:-} response
   if ! response=$(curl --fail-with-body --silent --show-error --retry 5 --retry-connrefused \
     --request "$method" --header "Private-Token: $token" \
+    ${sudo_user:+--header "Sudo: $sudo_user"} \
     --header 'Content-Type: application/json' \
     ${body:+--data "$body"} "$api_url$path"); then
     printf '%s %s failed: %s\n' "$method" "$path" "$response" >&2
@@ -59,6 +60,50 @@ for attempt in $(seq 60); do
   [ "$attempt" -lt 60 ] || { echo "merge request did not merge" >&2; exit 1; }
   sleep 2
 done
+
+step ci pipelines, commit statuses, and forks
+api PUT "/projects/$project" '{"only_allow_merge_if_pipeline_succeeds":true}' >/dev/null
+api POST "/projects/$project/repository/branches" '{"branch":"ci-noci","ref":"main"}' >/dev/null
+noci_sha=$(api POST "/projects/$project/repository/commits" '{"branch":"ci-noci","commit_message":"add noci change","actions":[{"action":"create","file_path":"noci.txt","content":"hello\n"}]}' | jq -r .id)
+noci_mr=$(api POST "/projects/$project/merge_requests" '{"source_branch":"ci-noci","target_branch":"main","title":"No-CI MR"}' | jq -r .iid)
+for st in pending running success; do
+  api POST "/projects/$project/statuses/$noci_sha" "$(jq -nc --arg s "$st" '{state:$s,ref:"ci-noci",name:"ci/exercise",target_url:"https://ci.example/1",description:"exercise"}')" >/dev/null
+done
+api GET "/projects/$project/repository/commits/$noci_sha/statuses?ref=ci-noci&all=true" | jq -e 'length >= 1' >/dev/null
+for attempt in $(seq 30); do
+  if api GET "/projects/$project/merge_requests/$noci_mr" | jq -e --arg sha "$noci_sha" '.head_pipeline.sha == $sha and .head_pipeline.status == "success" and .detailed_merge_status == "mergeable"' >/dev/null; then
+    break
+  fi
+  [ "$attempt" -lt 30 ] || { echo "no-CI MR pipeline did not reach mergeable success" >&2; exit 1; }
+  sleep 1
+done
+api GET "/projects/$project/merge_requests/$noci_mr/pipelines" | jq -e --arg sha "$noci_sha" 'any(.[]; .sha == $sha and .status == "success")' >/dev/null
+
+api POST "/projects/$project/repository/branches" '{"branch":"ci-mr","ref":"main"}' >/dev/null
+ci_yml=$(printf 'workflow:\n  rules:\n    - if: '\''$CI_PIPELINE_SOURCE == "merge_request_event"'\''\nbuild:\n  script:\n    - echo ok\n')
+ci_sha=$(api POST "/projects/$project/repository/commits" "$(jq -nc --arg yml "$ci_yml" '{branch:"ci-mr",commit_message:"add gitlab-ci",actions:[{action:"create",file_path:".gitlab-ci.yml",content:$yml}]}')" | jq -r .id)
+ci_mr=$(api POST "/projects/$project/merge_requests" '{"source_branch":"ci-mr","target_branch":"main","title":"CI MR"}' | jq -r .iid)
+mr_pipeline_id=
+for attempt in $(seq 60); do
+  mr_pipeline_id=$(api GET "/projects/$project/merge_requests/$ci_mr/pipelines" | jq -r --arg sha "$ci_sha" 'map(select(.sha == $sha and .source == "merge_request_event")) | .[0].id // empty')
+  [ -n "$mr_pipeline_id" ] && break
+  [ "$attempt" -lt 60 ] || { echo "merge_request_event pipeline was not created" >&2; exit 1; }
+  sleep 1
+done
+api POST "/projects/$project/statuses/$ci_sha" "$(jq -nc --arg ref "refs/merge-requests/$ci_mr/head" --argjson pid "$mr_pipeline_id" '{state:"success",ref:$ref,pipeline_id:$pid,name:"ci/exercise",target_url:"https://ci.example/2",description:"exercise"}')" >/dev/null
+api GET "/projects/$project/repository/commits/$ci_sha/statuses?ref=refs%2Fmerge-requests%2F$ci_mr%2Fhead&all=true" | jq -e 'length >= 1' >/dev/null
+
+fork=$(api POST "/projects/$project/fork" '{}' exercise | jq -r .id)
+for attempt in $(seq 60); do
+  [ "$(api GET "/projects/$fork" '' exercise | jq -r .import_status)" = finished ] && break
+  [ "$attempt" -lt 60 ] || { echo "fork did not finish importing" >&2; exit 1; }
+  sleep 1
+done
+api POST "/projects/$fork/repository/branches" '{"branch":"fork-feature","ref":"main"}' exercise >/dev/null
+fork_sha=$(api POST "/projects/$fork/repository/commits" '{"branch":"fork-feature","commit_message":"fork change","actions":[{"action":"create","file_path":"fork.txt","content":"from fork\n"}]}' exercise | jq -r .id)
+fork_mr=$(api POST "/projects/$fork/merge_requests" "$(jq -nc --argjson tp "$project" '{source_branch:"fork-feature",target_branch:"main",target_project_id:$tp,title:"Fork MR"}')" exercise | jq -r .iid)
+api POST "/projects/$fork/statuses/$fork_sha" '{"state":"success","ref":"fork-feature","name":"ci/exercise","target_url":"https://ci.example/3","description":"exercise"}' >/dev/null
+api GET "/projects/$project/merge_requests/$fork_mr/pipelines" >/dev/null
 
 step issues, labels, milestones
 api POST "/projects/$project/labels" '{"name":"bug","color":"#ff0000"}' >/dev/null

@@ -17,7 +17,8 @@ cleanup
 mkdir -p build/seeds
 rm -f "build/seeds/$seed.tar" "build/seeds/$seed.json"
 
-docker create --name "$name" --publish 127.0.0.1::8181 "$image" >/dev/null
+docker create --name "$name" --publish 127.0.0.1::8181 \
+  --env GITLAB_ENABLED_SERVICES=sidekiq "$image" >/dev/null
 : > build/seeds/marker
 docker cp build/seeds/marker "$name:$marker"
 rm -f build/seeds/marker
