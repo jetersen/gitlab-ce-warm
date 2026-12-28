@@ -26,7 +26,7 @@ Pin the image by digest. The `root` user's access token above is public.
 - Sidekiq does not start; the seeded merge request is already merged.
 - Workhorse stays in front of Puma on port 8181 so Generic Package Registry
   uploads and downloads work for release asset tests.
-- The Bootsnap cache only holds what the seed and its read requests load.
+- The Bootsnap cache only holds what the seed and conformance warmup load.
 - Files the API does not open are removed, including the frontend, docs,
   migrations, image upload tooling, SSH, and debug symbols. The web UI, image
   uploads, and project templates do not work.

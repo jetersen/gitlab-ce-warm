@@ -41,10 +41,19 @@ RUN --mount=type=bind,source=scripts/patch-rails.rb,target=/run/patch-rails.rb s
     "$rails/config/initializers/js_routes.rb" \
     "$rails/config/initializers/js_routes_patch.rb" \
     "$rails/config/initializers/rest-client-hostname_override.rb" \
+    "$rails/config/initializers/hamlit.rb" \
+    "$rails/config/initializers/fog_core_patch.rb" \
+    "$rails/config/initializers/fog_google_application_default_retry.rb" \
+    "$rails/config/initializers/fog_google_https_private_urls.rb" \
+    "$rails/config/initializers/elasticsearch_client_instrumentation.rb" \
+    "$rails/config/initializers/vite_ruby_patch.rb" \
+    "$rails/config/initializers_before_autoloader/000_sorbet_runtime.rb" \
+    "$rails/config/initializers_before_autoloader/100_patch_omniauth_oauth2.rb" \
+    "$rails/config/initializers_before_autoloader/100_patch_omniauth_saml.rb" \
     "$rails"/config/initializers/wikicloth_*.rb; \
-  # Load internal event definitions and the emoji index on first use instead of
-  # at boot. The definitions must stay: unknown events make requests fail.
+  # InternalEvents.track_event is a no-op and emoji index loads on first use.
   rm "$rails/config/initializers/internal_events.rb" "$rails/config/initializers/tanuki_emoji.rb"; \
+  rm -rf "$rails/config/events" "$rails/config/metrics"; \
   find "$rails/public/assets" -type f ! -name '*.json' -delete; \
   rm -rf "$rails/doc" "$rails/doc-locale" "$rails"/locale/*/; \
   cd /opt/gitlab/embedded/bin; \

@@ -112,7 +112,7 @@ module GitlabCeWarm
 
       rest = match[1]
       segs = rest ? rest.split('/') : []
-      s0, s1, s2, s3 = segs
+      s0, s1, s2, s3, s4 = segs
 
       keys = if s0.nil? || s0.empty?
                ['*']
@@ -129,6 +129,26 @@ module GitlabCeWarm
                      *segment_variants(s3).map { |x| "projects/#{s2}/#{x}" },
                      "projects/#{s2}/",
                      "projects/#{s2}/*",
+                     'projects/*',
+                     '*'
+                   ]
+                 end
+               elsif s0 == 'projects' && s2 == 'merge_requests'
+                 if s3.nil? || s3.empty?
+                   ['projects/merge_requests/', 'projects/merge_requests/*', 'projects/*', '*']
+                 elsif s4.nil? || s4.empty?
+                   [
+                     *segment_variants(s3).map { |x| "projects/merge_requests/#{x}" },
+                     'projects/merge_requests/',
+                     'projects/merge_requests/*',
+                     'projects/*',
+                     '*'
+                   ]
+                 else
+                   [
+                     *segment_variants(s4).map { |x| "projects/merge_requests/#{x}" },
+                     *segment_variants(s3).map { |x| "projects/merge_requests/#{x}" },
+                     'projects/merge_requests/*',
                      'projects/*',
                      '*'
                    ]

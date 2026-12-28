@@ -57,12 +57,42 @@ docker exec "$name" bash -euo pipefail -c "
   find /var/log/gitlab -type f -exec truncate --size 0 {} +
   find / -xdev \\( -path /proc -o -path /sys -o -path /dev -o -path /run \\
     -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname \\
-    -o -path /etc/resolv.conf -o -path /var/log \\) -prune \\
+    -o -path /etc/resolv.conf -o -path /var/log \\
+    -o -path /var/opt/gitlab/gitlab-rails/tmp/cache/bootsnap \\) -prune \\
     -o -cnewer $marker ! -type s -print > /tmp/seed-paths
   # Exit status 1 only reports files that changed while read, such as logs
   # from runit's log writers, which keep running after gitlab-ctl stop.
   tar --create --file /tmp/seed.tar --no-recursion --files-from /tmp/seed-paths \\
     --warning=no-file-changed || [ \$? -eq 1 ]
 "
+
+# If a post-seed warmup script exists, restart the container to populate the
+# Bootsnap cache for write/upload conformance paths, then merge ONLY the
+# Bootsnap cache into seed.tar so the captured database/Gitaly stay clean.
+if [ -x "seeds/$seed-warmup.sh" ]; then
+  docker exec "$name" bash -euo pipefail -c '
+    printf 0 > /opt/gitlab/etc/gitlab-rails/env/BOOTSNAP_READONLY
+    for s in postgresql redis gitaly puma gitlab-workhorse; do
+      gitlab-ctl start "$s" >/dev/null
+    done
+  '
+  start=$(date +%s)
+  until docker exec "$name" curl --fail --silent 'http://127.0.0.1:8181/-/readiness?all=1' >/dev/null 2>&1; do
+    if [ $(( $(date +%s) - start )) -gt 60 ]; then
+      docker logs --tail 100 "$name"
+      exit 1
+    fi
+    sleep 1
+  done
+  "seeds/$seed-warmup.sh" "http://$(docker port "$name" 8181/tcp)/api/v4" "$token" "build/seeds/$seed.json"
+  docker exec "$name" bash -euo pipefail -c '
+    gitlab-ctl stop puma gitlab-workhorse || gitlab-ctl kill puma gitlab-workhorse || true
+  '
+fi
+
+docker exec "$name" bash -euo pipefail -c '
+  tar --create --file /tmp/bootsnap.tar /var/opt/gitlab/gitlab-rails/tmp/cache/bootsnap
+  tar --concatenate --file /tmp/seed.tar /tmp/bootsnap.tar
+'
 docker cp "$name:/tmp/seed.tar" "build/seeds/$seed.tar"
 ls -lh "build/seeds/$seed.tar"

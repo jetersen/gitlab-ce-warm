@@ -18,14 +18,34 @@ config_ru.sub!(/^warmup do \|app\|.*?^end\n/m, '') ||
   raise('warmup block not found')
 File.write(config_ru_path, config_ru)
 
-# 3. Skip the duplicate /o/:organization_path web UI route pass.
+# 3. Skip the duplicate /o/:organization_path pass and unused web-UI-only route draws.
 routes_path = "#{rails}/config/routes.rb"
 routes = File.read(routes_path)
 routes.sub!(/\n    scope\(\n      path: '\/o\/:organization_path'.*?@organization_scoped_routes = false\n    end\n/m, "\n") ||
   raise('organization_path scope not found')
+unused_draws = %w[
+  development jira_connect profile user_settings autocomplete feature_library
+  activity_pub device_auth sidekiq help google_api import explore admin dashboard
+]
+removed_draws = 0
+unused_draws.each do |name|
+  removed_draws += 1 if routes.sub!(/^\s*draw(?:_all)? :#{name}\n/, '')
+end
+raise "unexpected removed web route draws: #{removed_draws}" unless removed_draws >= 12
+
 File.write(routes_path, routes)
 
-# 4. Wire API::API to load and compile only the API modules each request needs.
+# 4. Make InternalEvents.track_event a no-op so test requests never glob/parse
+# 1,000+ YAML event definitions just to discard analytics telemetry.
+ie_path = "#{rails}/lib/gitlab/internal_events.rb"
+ie = File.read(ie_path)
+ie.sub!(
+  /^(      def track_event\(event_name, category: nil, additional_properties: \{\}, \*\*kwargs\)\n)/,
+  "\\1        return nil\n"
+) || raise('InternalEvents.track_event not found')
+File.write(ie_path, ie)
+
+# 5. Wire API::API to load and compile only the API modules each request needs.
 api_path = "#{rails}/lib/api/api.rb"
 api = File.read(api_path)
 api.sub!(
@@ -50,21 +70,53 @@ raise "unexpected lazy mount counts: v4=#{v4_count} internal=#{internal_count}" 
 
 File.write(api_path, api)
 
-# 5. Lazy-load unused integration/UI/protocol gems so Bundler.require skips them at boot.
+# 6. Lazy-load unused integration/UI/auth/cloud gems so Bundler.require skips them at boot.
 gemfile_path = "#{rails}/Gemfile"
 gemfile = File.read(gemfile_path)
 lazy_gems = %w[
   google-cloud-storage google-cloud-artifact_registry-v1 google-cloud-compute-v1 googleauth
-  webauthn js_routes js_regex kubeclient telesignenterprise rqrcode
+  webauthn js-routes js_regex kubeclient telesignenterprise rqrcode
   wikicloth rest-client typhoeus faraday-typhoeus icalendar devfile
   gitlab-glaz gitlab_query_language gitlab-orbit-proto gitlab-kas-grpc
+  error_tracking_open_api hamlit vite_rails cssbundling-rails
+  ruby-saml omniauth-saml omniauth-auth0 omniauth-alicloud omniauth-github
+  omniauth-gitlab omniauth-google-oauth2 omniauth-oauth2-generic
+  omniauth_crowd omniauth_openid_connect omniauth-salesforce
+  omniauth-atlassian-oauth2
+  fog-aws fog-aliyun aws-sdk-core aws-sdk-cloudformation aws-sdk-s3
+  elasticsearch-model elasticsearch-api
 ]
 gem_pattern = Regexp.union(lazy_gems)
-gemfile.gsub!(/^(gem 'google-apis-[a-z0-9_]+', [^#\n]*), feature_category:/, '\1, require: false, feature_category:')
-gemfile.gsub!(/^(gem '#{gem_pattern}', [^#\n]*), feature_category:/, '\1, require: false, feature_category:')
-gemfile.sub!(/^(gem 'gitlab-mail_room', [^\n]*?)require: 'mail_room'/, '\1require: false') ||
-  raise('gitlab-mail_room not found')
-raise 'too few lazy gems' unless gemfile.scan(/require: false/).size >= 30
+gemfile.gsub!(/^(gem ['"]google-apis-[a-z0-9_]+['"], [^#\n]*), feature_category:/, '\1, require: false, feature_category:')
+gemfile.gsub!(/^(gem ['"]#{gem_pattern}['"], [^#\n]*), feature_category:/, '\1, require: false, feature_category:')
+# ApplicationSetting relies on UrlValidator from validate_url (a transitive dep of openid_connect).
+gemfile.sub!(/^(gem 'openid_connect', [^#\n]*), feature_category:/, '\1, require: \'validate_url\', feature_category:') ||
+  raise('openid_connect not found')
+
+# Gems that already declare a custom `require: '...'` (including multi-line entries).
+custom_require_gems = [
+  ['gitlab-mail_room', "require: 'mail_room'"],
+  ['omniauth-shibboleth-redux', "require: 'omniauth-shibboleth'"],
+  ['omniauth-azure-activedirectory-v2', "require: 'omniauth/strategies/azure_activedirectory_v2'"],
+  ['fog-google', "require: 'fog/google'"],
+  ['gitlab-fog-azure-rm', "require: 'fog/azurerm'"],
+  ['elasticsearch-rails', "require: 'elasticsearch/rails/instrumentation'"]
+]
+custom_require_gems.each do |name, req|
+  gemfile.sub!(/^(gem ['"]#{Regexp.escape(name)}['"][^\n]*(?:\n  [^\n]*)?)#{Regexp.escape(req)}/, '\1require: false') ||
+    raise("#{name} custom require not found")
+end
+
+lazy_count = gemfile.scan(/require: false/).size
+raise "too few lazy gems: #{lazy_count}" unless lazy_count >= 60
 
 File.write(gemfile_path, gemfile)
-puts "Patched Rails: v4_mounts=#{v4_count} internal_mounts=#{internal_count}"
+
+# 7. Skip SAML default option assignment in 1_settings.rb since omniauth-saml is lazy-loaded.
+settings_path = "#{rails}/config/initializers/1_settings.rb"
+settings = File.read(settings_path)
+settings.sub!(/^OmniAuth::Strategies::SAML\.default_options\[.*\n/, '') ||
+  raise('SAML default_options line not found in 1_settings.rb')
+File.write(settings_path, settings)
+
+puts "Patched Rails: v4_mounts=#{v4_count} internal_mounts=#{internal_count} removed_draws=#{removed_draws} lazy_gems=#{lazy_count}"

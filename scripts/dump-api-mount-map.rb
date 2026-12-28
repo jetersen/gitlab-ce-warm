@@ -44,6 +44,23 @@ def bucket_keys_for_endpoint(endpoint)
           else
             "projects/#{s2}/#{s3}"
           end
+        elsif s0 == 'projects' && s2 == 'merge_requests'
+          raw3 = segs[3]
+          s3 = clean_segment(raw3)
+          s4 = clean_segment(segs[4])
+          if raw3.nil? || raw3.empty?
+            'projects/merge_requests/'
+          elsif s3.nil?
+            if segs[4].nil? || segs[4].empty?
+              'projects/merge_requests/'
+            elsif s4.nil?
+              'projects/merge_requests/*'
+            else
+              "projects/merge_requests/#{s4}"
+            end
+          else
+            "projects/merge_requests/#{s3}"
+          end
         else
           "#{s0}/#{s2}"
         end
